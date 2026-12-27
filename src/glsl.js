@@ -5,7 +5,7 @@ export const WORLD = 28672; // terrain extent in metres
 export const U = {
   uSun: {value: SUN}, uTime: {value: 0}, uStorm: {value: 0}, uFlash: {value: 0}, uCam: {value: new THREE.Vector3()},
   tNoise: {value: null}, tHeight: {value: null}, tSurf: {value: null}, tCloud3: {value: null},
-  tDepth: {value: null}, uRes: {value: new THREE.Vector2(1, 1)}, uNF: {value: new THREE.Vector2(2, 60000)},
+  uTC: {value: 190}, tDepth: {value: null}, uRes: {value: new THREE.Vector2(1, 1)}, uNF: {value: new THREE.Vector2(2, 60000)},
 };
 export const COMMON = /* glsl */`
 precision highp float; precision highp sampler3D; precision highp sampler2D;

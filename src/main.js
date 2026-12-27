@@ -3,17 +3,35 @@ import '@fontsource/barlow-condensed/500.css'; import '@fontsource/barlow-conden
 import {U, COMMON} from './glsl.js'; import {heightAt, bakeWorld, makeTerrain, makeTrees, makeOcean} from './terrain.js'; import {Post} from './post.js'; import {FX} from './fx.js'; import {Audio} from './audio.js'; import {Game} from './game.js'; import {HUD} from './hud.js';
 const $ = (q) => document.querySelector(q), P = new URLSearchParams(location.search), tick = () => new Promise((r) => setTimeout(r, 30)), prog = async (n, t) => { $('#load u').style.width = n + '%'; $('#load span').textContent = t; await tick(); };
 const input = {k: {}, h: {}, mx: 0, my: 0, sens: 1, free: null, take() { let x = this.mx, y = this.my; this.mx = this.my = 0; if (this.free && !document.pointerLockElement) { const f = (n) => { const a = Math.max(0, Math.abs(n) - .06); return Math.sign(n) * a * a * 42 + n * 6; }; x += f(this.free.x); y += f(this.free.y); } return {x, y}; }, hit(c) { const r = this.h[c]; this.h[c] = false; return r; }};
+const TIERS = [
+  {name: 'Low', px: .42e6, cloud: .50, steps: 36, light: 2, rays: 5, msaa: 0, trees: 70},
+  {name: 'Medium', px: .85e6, cloud: .40, steps: 52, light: 3, rays: 8, msaa: 0, trees: 110},
+  {name: 'High', px: 1.5e6, cloud: .36, steps: 72, light: 4, rays: 10, msaa: 2, trees: 160},
+  {name: 'Ultra', px: 2.3e6, cloud: .42, steps: 100, light: 5, rays: 14, msaa: 4, trees: 190}];
+const store = {get: () => { try { return localStorage.getItem('gfx') || 'auto'; } catch { return 'auto'; } }, set: (v) => { try { localStorage.setItem('gfx', v); } catch {} }};
+function gpuTier(r) {
+  const gl = r.getContext(), e = gl.getExtension('WEBGL_debug_renderer_info'), n = String(gl.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(n)) return {tier: 0, soft: true, n};
+  if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || /mali|adreno|powervr/i.test(n)) return {tier: 0, n};
+  if (/rtx|radeon rx [5-9]\d{3}|arc.{0,8}[ab]\d{3}|apple m\d+ (pro|max|ultra)/i.test(n)) return {tier: 3, n};
+  if (/geforce|nvidia|quadro|radeon rx|radeon pro|apple m\d/i.test(n)) return {tier: 2, n};
+  return {tier: 1, n};
+}
 async function boot() {
   await document.fonts.ready; const cv = $('#gl'), r = new THREE.WebGLRenderer({canvas: cv, antialias: false, powerPreference: 'high-performance'}); r.toneMapping = THREE.NoToneMapping; r.outputColorSpace = THREE.LinearSRGBColorSpace; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap; r.info.autoReset = false;
   for (const e of ['OES_texture_float_linear', 'EXT_color_buffer_float']) if (!r.extensions.get(e)) { $('#load span').textContent = 'This browser or graphics card is missing a feature the game needs (' + e + ').'; return; }
-  await prog(18, 'Shaping terrain'); bakeWorld(r); await prog(45, 'Building weather'); const post = new Post(r, +(P.get('cloud') || .42), +(P.get('msaa') || 4));
+  const gpu = gpuTier(r); let mode = P.get('gfx') || store.get(), tier = mode === 'auto' ? gpu.tier : Math.min(3, Math.max(0, +mode || 0)); await prog(18, 'Shaping terrain'); bakeWorld(r, tier); await prog(45, 'Building weather'); const post = new Post(r);
   const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(60, 1, 2, 60000); await prog(62, 'Fuelling aircraft');
   // image-based lighting baked from the same sky model, clear + storm
   const pm = new THREE.PMREMGenerator(r), es = new THREE.Scene(); es.add(new THREE.Mesh(new THREE.SphereGeometry(50, 48, 32), new THREE.ShaderMaterial({uniforms: U, side: THREE.BackSide, vertexShader: 'varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: COMMON + 'varying vec3 d;void main(){vec3 n=normalize(d);vec3 c=skyColor(n);float cl=cloudCov(n.xz/max(n.y,.1)*1900.)*smoothstep(.05,.3,n.y);c=mix(c,mix(vec3(1.5,1.35,1.2),vec3(.2,.23,.28),uStorm),cl*.7);if(n.y<0.)c=mix(skyColor(vec3(n.x,.02,n.z)),mix(vec3(.035,.10,.16),vec3(.03,.045,.06),uStorm),smoothstep(0.,-.18,n.y));gl_FragColor=vec4(c,1.);}'})));
   const env = [0, 1].map((s) => { U.uStorm.value = s; return pm.fromScene(es, 0, .1, 100).texture; }); U.uStorm.value = 0; scene.environment = env[0];
-  const terrain = makeTerrain(), trees = makeTrees(+(P.get('trees') || 190)); scene.add(terrain, trees, makeOcean()); await prog(78, 'Arming weapons');
-  const fx = new FX(scene), audio = new Audio(), G = new Game(scene, cam, fx, audio, input), hud = new HUD($('#hud')); let scale = +(P.get('scale') || 0), dyn = !scale, q = scale || Math.min(1, Math.sqrt(2.3e6 / (innerWidth * innerHeight)));
-  const size = () => { const w = innerWidth, h = innerHeight, d = Math.min(devicePixelRatio || 1, 1.5) * q; r.setPixelRatio(1); r.setSize(Math.max(2, w * d | 0), Math.max(2, h * d | 0), false); post.size(w * d, h * d); cam.aspect = w / h; cam.updateProjectionMatrix(); hud.size(w, h); }; addEventListener('resize', size); size();
+  const terrain = makeTerrain(), trees = makeTrees(190); scene.add(terrain, trees, makeOcean()); await prog(78, 'Arming weapons');
+  const fx = new FX(scene), audio = new Audio(), G = new Game(scene, cam, fx, audio, input), hud = new HUD($('#hud')); const fixed = +(P.get('scale') || 0); let q = 1, cap = 1;
+  const size = () => { const w = innerWidth, h = innerHeight, k = fixed || Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(TIERS[tier].px / (w * h))) * q; r.setPixelRatio(1); const a = Math.max(2, w * k | 0), b = Math.max(2, h * k | 0); if (cv.width !== a || cv.height !== b) r.setSize(a, b, false); post.size(a, b); cam.aspect = w / h; cam.updateProjectionMatrix(); hud.size(w, h); };
+  const setTier = (t) => { tier = t; const T = {...TIERS[t]}; for (const k of ['cloud', 'msaa', 'trees']) if (P.has(k)) T[k] = +P.get(k); post.quality(T); trees.setCount(T.trees); size(); $('#gfxn').textContent = mode === 'auto' ? `Now: ${T.name}` : ''; }; setTier(tier);
+  $('#gfx').value = mode; $('#gfx').onchange = (e) => { mode = e.target.value; store.set(mode); q = cap = 1; setTier(mode === 'auto' ? gpu.tier : +mode); };
+  if (gpu.soft) $('#soft').hidden = false;
+  addEventListener('resize', size);
   const show = (s) => { for (const e of document.querySelectorAll('.scr')) e.classList.toggle('on', e.id === s); document.body.style.cursor = s === 'play' ? 'none' : ''; }, lock = () => { try { const x = cv.requestPointerLock?.(); x?.catch?.(() => {}); } catch {} };
   const fmt = () => { const t = G.time; return `<span>Score</span><b>${G.score.toLocaleString('en-US')}</b><span>Targets destroyed</span><b>${G.kills}</b><span>Flight time</span><b>${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}</b><span>Damage taken</span><b>${Math.round(G.taken)}%</b>`; };
   G.onState = (s) => { show(s); input.k = {}; input.h = {}; audio.guns(false); audio.lock(0); if (s === 'over') { $('#why').textContent = G.why; $('#ost').innerHTML = fmt(); } if (s === 'win') { const sc = G.score - G.taken * 40; $('#rank').textContent = sc > 64000 ? 'S' : sc > 55000 ? 'A' : sc > 45000 ? 'B' : 'C'; $('#wst').innerHTML = fmt(); } if (s !== 'play') document.exitPointerLock?.(); }; let guard = 0;
@@ -25,8 +43,11 @@ async function boot() {
   const step = (dt) => { if (G.state !== 'pause') G.update(dt); const s = G.storm; scene.environment = env[s > .5 ? 1 : 0]; scene.environmentIntensity = .85 + G.flash * .8; };
   const draw = (dt) => { cam.updateMatrixWorld(); U.uCam.value.copy(cam.position); terrain.updateLOD(cam); const f = post.fx; f.uBoost.value = G.state === 'play' ? G.p.ab * .9 + Math.max(0, G.p.spd - 330) / 400 : 0; f.uHurt.value = G.hurt || 0; f.uRain.value = G.state === 'title' ? 0 : Math.max(0, G.storm - .4) * 1.5; f.uExp.value = (1.0 + G.storm * 1.1) * (1 - Math.min(.35, Math.max(0, G.p.g - 6.5) * .10)); f.uFade.value += ((G.state === 'over' ? .3 : 0) - f.uFade.value) * .08; r.info.reset(); post.render(scene, cam, dt); hud.draw(G); };
   const sound = () => { if (!audio.on) return; const pl = G.state === 'play' && G.p.alive; audio.engine(G.p.thr, G.p.spd, pl, G.p.g); audio.music(G.state === 'play' ? [.62, .75, 1][G.ph] ?? .3 : .15); };
-  await prog(90, 'Compiling shaders'); r.compile(scene, cam); step(.016); draw(.016); await prog(100, 'Ready'); show('title'); $('#load').classList.add('off'); let last = performance.now(), acc = 0, n = 0, warm = 0; window.__g = {G, hAt: heightAt, step, draw, r, post, act, input, THREE, U, manual: P.has('test')};
-  const loop = (now) => { requestAnimationFrame(loop); const raw = (now - last) / 1000; last = now; if (window.__g.manual) return; const dt = Math.min(.05, raw); step(dt); draw(dt); sound();
-    if (dyn && document.visibilityState === 'visible' && raw < .2) { acc += raw; if (++n >= 45) { const f = acc / n; acc = n = 0; if (++warm > 2) { if (f > 1 / 52 && q > .45) { q = Math.max(.45, q * (f > 1 / 35 ? .78 : .9)); size(); warm = 0; } else if (f < 1 / 100 && q < 1) { q = Math.min(1, q * 1.1); size(); warm = 0; } } } } }; requestAnimationFrame(loop);
+  await prog(90, 'Compiling shaders'); r.compile(scene, cam); step(.016); draw(.016); await prog(100, 'Ready'); show('title'); $('#load').classList.add('off'); let last = performance.now(), acc = 0, n = 0, good = 0, skip = 4; window.__g = {info: () => ({tier, q, gpu, w: post.w, h: post.h}), G, hAt: heightAt, step, draw, r, post, act, input, THREE, U, manual: P.has('test')};
+  const loop = (now) => { requestAnimationFrame(loop); const raw = (now - last) / 1000; last = now; if (window.__g.manual) return; const dt = Math.min(.25, raw), sub = Math.max(1, Math.ceil(dt / .034)); for (let i = 0; i < sub; i++) step(dt / sub); draw(dt); sound();
+    if (raw > 2 || document.visibilityState !== 'visible') { acc = n = 0; skip = 3; return; } if (skip > 0) { skip--; return; } acc += raw; n++; if (acc < .5 || n < 3) return;
+    const f = n / acc; acc = n = 0; $('#fps').textContent = Math.round(f) + ' fps'; if (fixed) return;
+    if (f < 50) { good = 0; const k = Math.max(.55, Math.sqrt(f / 60)); if (q * k >= .6 || (tier === 0 && q > .5) || mode !== 'auto') { const o = q; q = Math.max(.5, q * k); cap = Math.min(cap, o * .96); if (o !== q) { size(); skip = 2; } } else if (tier > 0) { q = cap = 1; setTier(f < 24 ? 0 : tier - 1); skip = 4; } }
+    else if (f > 56 && ++good > 10 && q < cap) { good = 0; q = Math.min(cap, q * 1.08); size(); skip = 2; } }; requestAnimationFrame(loop);
 }
 boot().catch((e) => { console.error(e); $('#load span').textContent = 'Something went wrong while loading: ' + e.message; });

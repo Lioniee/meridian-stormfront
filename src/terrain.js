@@ -11,10 +11,10 @@ export function heightAt(x, z) {
   const i = u | 0, j = v | 0, a = u - i, b = v - j, k = j * N + i;
   return (heights[k] * (1 - a) + heights[k + 1] * a) * (1 - b) + (heights[k + N] * (1 - a) + heights[k + N + 1] * a) * b;
 }
-export function bakeWorld(renderer) {
+export function bakeWorld(renderer, tier = 3) {
   const opt = {type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false};
   // tileable noise: R perlin fbm, G ridged, B worley fbm, A fine perlin
-  const nrt = new THREE.WebGLRenderTarget(1024, 1024, {minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, depthBuffer: false, anisotropy: 8});
+  const nrt = new THREE.WebGLRenderTarget(1024, 1024, {minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, depthBuffer: false, anisotropy: tier > 2 ? 8 : tier > 1 ? 4 : 1});
   blit(renderer, fsMat(NOISE + `
   vec2 g(vec2 p,float t){vec2 h=h22(mod(p,t)+.5+t*3.)*2.-1.;return normalize(h+1e-4);}
   float gn(vec2 x,float t){vec2 p=floor(x),f=fract(x),u=f*f*f*(f*(f*6.-15.)+10.);
@@ -60,7 +60,7 @@ export function bakeWorld(renderer) {
   const buf = new Float32Array(N * N * 4); renderer.readRenderTargetPixels(h, 0, 0, N, N, buf);
   heights = new Float32Array(N * N); for (let i = 0; i < N * N; i++) heights[i] = buf[i * 4];
   // normal.xz, soft sun shadow, ambient occlusion
-  const s = new THREE.WebGLRenderTarget(N, N, {minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false});
+  const s = new THREE.WebGLRenderTarget(tier > 1 ? N : N / 2, tier > 1 ? N : N / 2, {minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false});
   blit(renderer, fsMat(`uniform sampler2D tHeight;
   float H(vec2 u){return texture2D(tHeight,u).r;}
   void main(){float e=1./${N}.,s=WORLD*e;vec3 n=normalize(vec3(H(vUv-vec2(e,0))-H(vUv+vec2(e,0)),2.*s,H(vUv-vec2(0,e))-H(vUv+vec2(0,e))));
@@ -69,6 +69,11 @@ export function bakeWorld(renderer) {
    gl_FragColor=vec4(n.xz*.5+.5,smoothstep(0.,1.,sh),1.-ao/10.);}`), s);
   U.tSurf.value = s.texture;
   renderer.setRenderTarget(null);
+}
+// Depth-only pass drawn first, so each expensive land/sea pixel is shaded at most once.
+function prepass(mesh) {
+  const m = mesh.material, d = new THREE.Mesh(mesh.geometry, new THREE.ShaderMaterial({uniforms: U, vertexShader: m.vertexShader, fragmentShader: 'void main(){gl_FragColor=vec4(0.);}', colorWrite: false}));
+  d.frustumCulled = false; d.renderOrder = -10; mesh.add(d);
 }
 const SURF = /* glsl */`uniform sampler2D tHeight,tSurf;
 vec3 landLight(vec3 alb,vec3 n,vec3 wp,vec4 sf,float trans){
@@ -84,7 +89,7 @@ export function makeTerrain() {
   for (let j = 0; j < W - 1; j++) for (let i = 0; i < W - 1; i++) { const a = j * W + i; idx.push(a, a + W, a + 1, a + 1, a + W, a + W + 1); }
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
   const inst = new THREE.InstancedBufferAttribute(new Float32Array(900 * 3), 3).setUsage(THREE.DynamicDrawUsage); g.setAttribute('aP', inst);
-  const mat = new THREE.ShaderMaterial({uniforms: U, vertexShader: COMMON + `attribute vec3 aP;uniform sampler2D tHeight;varying vec3 vW;
+  const mat = new THREE.ShaderMaterial({uniforms: U, vertexShader: COMMON + `attribute vec3 aP;uniform sampler2D tHeight;varying vec3 vW;invariant gl_Position;
    void main(){vec2 q=position.xz;vec2 b=aP.xy+q/32.*aP.z;float h=texture2D(tHeight,b/WORLD+.5).r;
     float R=aP.z*2.6,d=distance(vec3(b.x,h,b.y),uCam),k=sat((d-R*.72)/(R*.28));
     q-=fract(q*.5)*2.*k;b=aP.xy+q/32.*aP.z;h=texture2D(tHeight,b/WORLD+.5).r;
@@ -92,7 +97,6 @@ export function makeTerrain() {
     fragmentShader: COMMON + SURF + `varying vec3 vW;
    vec4 tri(vec3 p,vec3 n,float s){vec3 b=pow(abs(n),vec3(4.));b/=b.x+b.y+b.z;return texture2D(tNoise,p.zy/s)*b.x+texture2D(tNoise,p.xz/s)*b.y+texture2D(tNoise,p.xy/s)*b.z;}
    void main(){
-    if(vW.y<-30.)discard;
     vec2 uv=vW.xz/WORLD+.5;vec4 hm=texture2D(tHeight,uv),sf=texture2D(tSurf,uv);vec2 nn=sf.rg*2.-1.;vec3 n=normalize(vec3(nn.x,sqrt(max(.02,1.-dot(nn,nn))),nn.y));
     float dist=distance(vW,uCam);
     vec4 a=tri(vW,n,610.),b=tri(vW,n,97.),c=tri(vW,n,17.);
@@ -126,7 +130,7 @@ export function makeTerrain() {
     float pit=smoothstep(330.,170.,vd)*smoothstep(1420.,1350.,vW.y);lava=max(lava,pit*(.35+.65*smoothstep(.35,.7,texture2D(tNoise,vW.xz/260.+uTime*.0015).g)));
     float pul=.7+.3*sin(uTime*.7+vd*.004);col+=(vec3(9.,1.55,.16)*lava*lava+vec3(1.1,.13,.01)*lava)*pul;
     gl_FragColor=vec4(col,1.);}`});
-  const mesh = new THREE.Mesh(g, mat); mesh.frustumCulled = false;
+  const mesh = new THREE.Mesh(g, mat); mesh.frustumCulled = false; prepass(mesh);
   const fr = new THREE.Frustum(), pm = new THREE.Matrix4(), box = new THREE.Box3();
   mesh.updateLOD = (cam) => {
     pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); fr.setFromProjectionMatrix(pm);
@@ -146,8 +150,8 @@ export function makeTrees(count = 190) {
   const p = [], ix = [], tier = (y0, y1, r, k) => { const b = p.length / 3; for (let i = 0; i < k; i++) { const a = i / k * 6.283 + y0; p.push(Math.cos(a) * r, y0, Math.sin(a) * r); } p.push(0, y1, 0); for (let i = 0; i < k; i++) ix.push(b + (i + 1) % k, b + i, b + k); };
   tier(0.08, 0.62, 0.23, 6); tier(0.36, 1, 0.16, 6);
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); g.instanceCount = count * count;
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: U, side: THREE.DoubleSide, vertexShader: COMMON + `uniform sampler2D tHeight;varying vec3 vW,vN;varying float vY,vR;
-   void main(){float C=${count}.,S=13.;float id=float(gl_InstanceID);vec2 c=vec2(mod(id,C),floor(id/C));vec2 base=floor(uCam.xz/S);vec2 cell=base+mod(c-base,C)-C*.5;
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: U, side: THREE.DoubleSide, vertexShader: COMMON + `uniform sampler2D tHeight;uniform float uTC;varying vec3 vW,vN;varying float vY,vR;
+   void main(){float C=uTC,S=13.;float id=float(gl_InstanceID);vec2 c=vec2(mod(id,C),floor(id/C));vec2 base=floor(uCam.xz/S);vec2 cell=base+mod(c-base,C)-C*.5;
     vec2 rn=vec2(hash12(cell),hash12(cell+71.));vec2 w=(cell+rn)*S;vec2 uv=w/WORLD+.5;vec4 hm=texture2D(tHeight,uv);float e=1.5/2048.;
     float gx=texture2D(tHeight,uv+vec2(e,0)).r-hm.r,gz=texture2D(tHeight,uv+vec2(0,e)).r-hm.r;float ny=1./sqrt(1.+(gx*gx+gz*gz)/441.);
     float ar=texture2D(tNoise,w/610.).r,ab=texture2D(tNoise,w/610.).b,br=texture2D(tNoise,w/97.).r;
@@ -158,14 +162,14 @@ export function makeTrees(count = 190) {
     vW=vec3(w.x,hm.r-1.,w.y)+P*s;vN=normalize(vec3(P.x,.12,P.z)+1e-4);vY=position.y;vR=rn.y;gl_Position=s<.5?vec4(2.,2.,2.,1.):projectionMatrix*viewMatrix*vec4(vW,1.);}`,
     fragmentShader: COMMON + SURF + `varying vec3 vW,vN;varying float vY,vR;void main(){vec4 sf=texture2D(tSurf,vW.xz/WORLD+.5);vec3 alb=mix(vec3(.022,.045,.016),vec3(.075,.105,.034),vR*.7+vY*.3)*(.35+.9*vY);
     alb*=.45+1.1*texture2D(tNoise,vec2(vW.x+vW.z,vW.y*1.6)/9.).a;vec3 V=normalize(uCam-vW);float tr=pow(sat(dot(-V,uSun)),3.)*.35;gl_FragColor=vec4(landLight(alb,normalize(vN),vW,sf,tr+.08),1.);}`}));
-  m.frustumCulled = false; return m;
+  m.frustumCulled = false; m.setCount = (n) => { U.uTC.value = n; g.instanceCount = n * n; }; return m;
 }
 export function makeOcean() {
   const R = 190, S = 256, p = [], ix = [];
   for (let i = 0; i <= R; i++) { const r = i === 0 ? 0 : 5 * Math.exp(i / R * 9.25) - 4; for (let j = 0; j < S; j++) { const a = j / S * Math.PI * 2; p.push(Math.cos(a) * r, 0, Math.sin(a) * r); } }
   for (let i = 0; i < R; i++) for (let j = 0; j < S; j++) { const a = i * S + j, b = i * S + (j + 1) % S; ix.push(a, b, a + S, b, b + S, a + S); }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix);
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: U, vertexShader: COMMON + `varying vec3 vW;varying float vC;
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: U, vertexShader: COMMON + `varying vec3 vW;varying float vC;invariant gl_Position;
    void main(){vec3 w=position;w.xz+=uCam.xz;float r=length(position.xz),f=exp(-r/900.);float amp=mix(1.,2.6,uStorm)*f;float c=0.;
     for(int i=0;i<5;i++){float a=float(i)*1.27+.5,L=mix(150.,31.,float(i)/4.);vec2 d=vec2(cos(a),sin(a));float k=6.283/L,ph=k*dot(d,position.xz+uCam.xz)-sqrt(9.8*k)*uTime,A=L*.0075*amp;w.y+=A*sin(ph);w.xz+=d*A*cos(ph)*.8;c+=sin(ph)*.2;}
     vC=c*f;vW=w;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}`,
@@ -191,5 +195,5 @@ export function makeOcean() {
     float shore=smoothstep(13.,1.,depth+(f1-.5)*13.+sin(uTime*.7+depth*.8)*2.)*inb;
     float foam=sat(cap*.7+shore*(.35+.9*f1));col=mix(col,(sunCol()*.17*sh*max(uSun.y*2.,.4)+vec3(.28,.34,.42)*mix(1.,.45,uStorm)),foam);
     gl_FragColor=vec4(col,1.);}`}));
-  m.frustumCulled = false; m.renderOrder = 2; return m;
+  m.frustumCulled = false; m.renderOrder = 2; prepass(m); return m;
 }

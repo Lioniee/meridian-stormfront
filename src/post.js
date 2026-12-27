@@ -34,8 +34,8 @@ export class Post {
       t1=min(min(t1,sd),34000.);vec4 o=vec4(0,0,0,1);float wd=0.,ws=0.;
       if(t1>t0){float j=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715)))+uFrame*.61803);float t=t0+(20.+t0*.0125)*j;
        float mu=dot(rd,uSun);float ph=mix(hg(mu,.72),hg(mu,-.22),.42)+hg(mu,.93)*.05;vec3 sc=sunCol()*mix(1.,.42,uStorm);
-       for(int i=0;i<100;i++){if(t>t1||o.a<.015)break;vec3 p=ro+rd*t;float st=20.+t*.0125;float d=dens(p,true);
-        if(d>.002){float od=0.,l=40.;vec3 q=p;for(int k=0;k<5;k++){q+=uSun*l;od+=dens(q,k<2)*l;l*=1.75;}
+       for(int i=0;i<STEPS;i++){if(t>t1||o.a<.015)break;vec3 p=ro+rd*t;float st=(20.+t*.0125)*COARSE;float d=dens(p,true);
+        if(d>.002){float od=0.,l=40.;vec3 q=p;for(int k=0;k<LSTEPS;k++){q+=uSun*l;od+=dens(q,k<2)*l;l*=1.75;}
          float h=(p.y-B)/(T-B);float be=exp(-od*.0072),be2=exp(-od*.0016)*.32;float pw=1.-exp(-d*3.2-.25);
          vec3 L=sc*(max(be,be2))*ph*9.*mix(pw,1.,sat(mu*.5+.5))+mix(mix(vec3(.20,.27,.40),vec3(.50,.62,.86),h),mix(vec3(.030,.036,.046),vec3(.115,.135,.165),h),uStorm)*.78;
          L+=vec3(.6,.75,1.2)*uFlash*3.*exp(-abs(h-.35)*2.);
@@ -45,7 +45,7 @@ export class Post {
       float D=ws>.001?wd/ws:20000.;
       vec4 pp=uPPV*vec4(ro+rd*D,1.);vec2 pu=pp.xy/pp.w*.5+.5;
       if(uFrame>.5&&pp.w>0.&&all(greaterThan(pu,vec2(0)))&&all(lessThan(pu,vec2(1)))){vec4 hi=texture2D(tHist,pu);float k=.86;k*=1.-sat(length(hi-o)*.35);o=mix(o,hi,k);}
-      gl_FragColor=o;}`, {...this.cam, uFrame: this.frame, tHist: {value: null}});
+      gl_FragColor=o;}`, {...this.cam, uFrame: this.frame, tHist: {value: null}}); this.cloudM.defines = {STEPS: 100, LSTEPS: 5, COARSE: '1.'};
     this.compM = fsMat(RAY + `uniform sampler2D tScene,tClouds;uniform vec2 uCR;
      void main(){vec3 rd=normalize(ray(vUv));float d=sceneDist(vUv,rd);vec3 c;
       if(d>9e5){c=skyColor(rd);float mu=dot(rd,uSun);vec2 ci=rd.xz/max(rd.y,.04);float cr=texture2D(tNoise,ci*.055+uTime*.0002+vec2(ci.y*.03,0.)).r*texture2D(tNoise,ci*vec2(.21,.05)).r;c+=vec3(1.,.88,.74)*smoothstep(.24,.52,cr)*.42*smoothstep(.05,.3,rd.y)*(1.-uStorm)*(.6+pow(sat(mu),4.));
@@ -68,9 +68,9 @@ export class Post {
       if(am>.0008){for(int i=0;i<8;i++){float k=(float(i)+jit)/8.;col+=texture2D(tScene,uv-vd*k*am*.22).rgb;}col/=8.;}
       else col=vec3(texture2D(tScene,uv+c*ca).r,texture2D(tScene,uv).g,texture2D(tScene,uv-c*ca).b);
       col+=texture2D(tB,uv).rgb*.085;
-      if(uSunS.z>0.){vec2 sd=(uSunS.xy-uv);vec3 g=vec3(0);for(int i=0;i<14;i++){float k=(float(i)+jit)/14.;g+=texture2D(tG,uv+sd*k*.9).rgb*(1.-k);}
+      if(uSunS.z>0.){vec2 sd=(uSunS.xy-uv);vec3 g=vec3(0);for(int i=0;i<RAYS;i++){float k=(float(i)+jit)/float(RAYS);g+=texture2D(tG,uv+sd*k*.9).rgb*(1.-k);}
        float vis=0.;for(int i=0;i<8;i++){float a=float(i)*.785;vis+=step(.999999,texture2D(tDepth,uSunS.xy+vec2(cos(a),sin(a))*.006*vec2(1./uAsp,1.)).r);}vis/=8.;vis*=smoothstep(.5,3.,texture2D(tG,uSunS.xy).g);
-       float ed=smoothstep(1.1,.35,length(uSunS.xy-.5))*uSunS.z*(1.-uStorm);col+=g/14.*.16*ed;
+       float ed=smoothstep(1.1,.35,length(uSunS.xy-.5))*uSunS.z*(1.-uStorm);col+=g/float(RAYS)*.16*ed;
        vec2 ax=(uv-.5)*vec2(uAsp,1.),sa=(uSunS.xy-.5)*vec2(uAsp,1.);vec3 fl=vec3(0);
        for(int i=0;i<6;i++){float k=-.35-float(i)*.32,r=.035+.045*fract(float(i)*.37);float d=length(ax-sa*k);fl+=mix(vec3(1.,.5,.2),vec3(.3,.8,.7),fract(float(i)*.41))*smoothstep(r,r*.82,d)*(.35+.65*smoothstep(r*.4,r,d))*.035;}
        float st=abs(ax.y-sa.y);fl+=vec3(.4,.6,1.)*exp(-st*130.)*exp(-abs(ax.x-sa.x)*2.6)*.16;col+=fl*vis*ed;}
@@ -78,8 +78,9 @@ export class Post {
       col=mix(col*vec3(.965,.99,1.045),col*vec3(1.03,1.005,.955),smoothstep(.1,.75,l));
       float v=1.-dot(c*vec2(.95,1.),c)*.85;col*=v;col=mix(col,vec3(.62,.03,.01)*(l+.12),uHurt*smoothstep(.12,.6,dot(c,c)*1.9));
       col+=(hash12(gl_FragCoord.xy+fract(uTime)*91.)-.5)*.011;col=mix(col,vec3(0),uFade);
-      gl_FragColor=vec4(pow(max(col,0.),vec3(1./2.2)),1.);}`, {tScene: {value: null}, tB: {value: null}, tG: {value: null}, ...this.fx});
+      gl_FragColor=vec4(pow(max(col,0.),vec3(1./2.2)),1.);}`, {tScene: {value: null}, tB: {value: null}, tG: {value: null}, ...this.fx}); this.fin.defines = {RAYS: 14};
   }
+  quality(t) { this.cs = t.cloud; this.msaa = t.msaa; Object.assign(this.cloudM.defines, {STEPS: t.steps, LSTEPS: t.light, COARSE: (100 / t.steps).toFixed(3)}); this.fin.defines.RAYS = t.rays; this.cloudM.needsUpdate = this.fin.needsUpdate = true; this.w = 0; }
   size(w, h) {
     w = Math.max(8, w | 0); h = Math.max(8, h | 0); if (w === this.w && h === this.h) return; this.w = w; this.h = h;
     for (const t of this.all || []) t.dispose();
