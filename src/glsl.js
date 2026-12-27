@@ -9,7 +9,8 @@ export const U = {
 };
 export const COMMON = /* glsl */`
 precision highp float; precision highp sampler3D; precision highp sampler2D;
-uniform vec3 uSun,uCam; uniform float uTime,uStorm,uFlash; uniform sampler2D tNoise;
+uniform vec3 uSun,uCam; uniform float uTime,uStorm,uFlash; uniform sampler2D tNoise,tHeight;
+vec4 hgt4(vec2 u){vec4 t=texture2D(tHeight,u);return vec4(t.r+t.a,t.gb,1.);}float hgt(vec2 u){vec4 t=texture2D(tHeight,u);return t.r+t.a;}
 #define WORLD ${WORLD.toFixed(1)}
 float sat(float x){return clamp(x,0.,1.);}
 float hash12(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}

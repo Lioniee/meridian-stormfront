@@ -11,8 +11,12 @@ export function heightAt(x, z) {
   const i = u | 0, j = v | 0, a = u - i, b = v - j, k = j * N + i;
   return (heights[k] * (1 - a) + heights[k + 1] * a) * (1 - b) + (heights[k + N] * (1 - a) + heights[k + N + 1] * a) * b;
 }
-export function bakeWorld(renderer, tier = 3) {
-  const opt = {type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false};
+// Draw a heavy bake in strips with pauses: one long draw can make a phone reset its graphics driver.
+const rest = () => new Promise((r) => setTimeout(r, 0));
+async function strips(r, mat, rt, n) { rt.scissorTest = true; for (let i = 0; i < n; i++) { const a = Math.floor(rt.height * i / n), b = Math.floor(rt.height * (i + 1) / n); rt.scissor.set(0, a, rt.width, b - a); blit(r, mat, rt); r.getContext().flush(); await rest(); } rt.scissorTest = false; }
+export async function bakeWorld(renderer, tier = 3) {
+  const cut = tier ? 4 : 16;
+  const opt = {type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false};
   // tileable noise: R perlin fbm, G ridged, B worley fbm, A fine perlin
   const nrt = new THREE.WebGLRenderTarget(1024, 1024, {minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: true, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, depthBuffer: false, anisotropy: tier > 2 ? 8 : tier > 1 ? 4 : 1});
   blit(renderer, fsMat(NOISE + `
@@ -28,7 +32,7 @@ export function bakeWorld(renderer, tier = 3) {
   U.tNoise.value = nrt.texture;
   const h = new THREE.WebGLRenderTarget(N, N, opt);
   const v2 = (v) => `vec2(${v.x.toFixed(1)},${v.y.toFixed(1)})`;
-  blit(renderer, fsMat(NOISE + `
+  await strips(renderer, fsMat(NOISE + `
   float ero(vec2 p){float a=0.,b=.5;vec2 d=vec2(0);mat2 m=mat2(1.6,-1.2,1.2,1.6);for(int i=0;i<9;i++){vec3 n=noised(p);d+=n.yz*.9;a+=b*n.x/(1.+dot(d,d));b*=.52;p=m*p;}return a;}
   float rid(vec2 p){float s=0.,a=.55,pr=1.;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<6;i++){float n=1.-abs(noised(p).x*2.-1.);n*=n;s+=n*a*pr;pr=mix(1.,n,.7);p=m*p+3.1;a*=.5;}return s;}
   void main(){
@@ -55,18 +59,19 @@ export function bakeWorld(renderer, tier = 3) {
    h=mix(h,62.,smoothstep(1500.,1040.,length(fp)));
    h=mix(-120.,h,smoothstep(14200.,12800.,max(abs(p.x),abs(p.y))));
    h+=smoothstep(4.,60.,h)*(e-.3)*38.*(1.-smoothstep(1500.,1050.,length(fp)));
-   gl_FragColor=vec4(h,mat,e,r);}`), h);
+   float hi=floor(h/4.)*4.;gl_FragColor=vec4(hi,mat,e,h-hi);}`), h, cut);
   U.tHeight.value = h.texture;
-  const buf = new Float32Array(N * N * 4); renderer.readRenderTargetPixels(h, 0, 0, N, N, buf);
-  heights = new Float32Array(N * N); for (let i = 0; i < N * N; i++) heights[i] = buf[i * 4];
+  // height is stored as a coarse + fine pair so half-float textures (all phones can filter those) keep centimetre precision
+  heights = new Float32Array(N * N); const gl = renderer.getContext(), R = 256, buf = new Float32Array(N * R * 4); renderer.setRenderTarget(h);
+  for (let y = 0; y < N; y += R) { gl.readPixels(0, y, N, R, gl.RGBA, gl.FLOAT, buf); for (let i = 0; i < N * R; i++) heights[y * N + i] = buf[i * 4] + buf[i * 4 + 3]; await rest(); }
   // normal.xz, soft sun shadow, ambient occlusion
   const s = new THREE.WebGLRenderTarget(tier > 1 ? N : N / 2, tier > 1 ? N : N / 2, {minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false});
-  blit(renderer, fsMat(`uniform sampler2D tHeight;
-  float H(vec2 u){return texture2D(tHeight,u).r;}
+  await strips(renderer, fsMat(`
+  float H(vec2 u){return hgt(u);}
   void main(){float e=1./${N}.,s=WORLD*e;vec3 n=normalize(vec3(H(vUv-vec2(e,0))-H(vUv+vec2(e,0)),2.*s,H(vUv-vec2(0,e))-H(vUv+vec2(0,e))));
    float h=max(H(vUv),0.)+3.,sh=1.,t=18.;for(int i=0;i<110;i++){vec2 u=vUv+uSun.xz*t/WORLD;float y=h+uSun.y*t-max(H(u),0.);sh=min(sh,.5+y/(t*.045));if(sh<0.||h+uSun.y*t>2100.)break;t*=1.045;t+=8.;}
    float ao=0.;for(int a=0;a<10;a++){float an=float(a)*.6283;vec2 dir=vec2(cos(an),sin(an));float mx=0.;for(int k=1;k<7;k++){float l=float(k*k)*15.;mx=max(mx,(max(H(vUv+dir*l/WORLD),0.)-h)/l);}ao+=mx/sqrt(1.+mx*mx);}
-   gl_FragColor=vec4(n.xz*.5+.5,smoothstep(0.,1.,sh),1.-ao/10.);}`), s);
+   gl_FragColor=vec4(n.xz*.5+.5,smoothstep(0.,1.,sh),1.-ao/10.);}`), s, cut);
   U.tSurf.value = s.texture;
   renderer.setRenderTarget(null);
 }
@@ -75,7 +80,7 @@ function prepass(mesh) {
   const m = mesh.material, d = new THREE.Mesh(mesh.geometry, new THREE.ShaderMaterial({uniforms: U, vertexShader: m.vertexShader, fragmentShader: 'void main(){gl_FragColor=vec4(0.);}', colorWrite: false}));
   d.frustumCulled = false; d.renderOrder = -10; mesh.add(d);
 }
-const SURF = /* glsl */`uniform sampler2D tHeight,tSurf;
+const SURF = /* glsl */`uniform sampler2D tSurf;
 vec3 landLight(vec3 alb,vec3 n,vec3 wp,vec4 sf,float trans){
   float sh=sf.b*cloudShadow(wp),nl=max(dot(n,uSun),0.);
   vec3 amb=mix(vec3(.20,.17,.13),mix(vec3(.30,.42,.66),vec3(.17,.20,.24),uStorm),n.y*.5+.5)*sf.a*sf.a;
@@ -89,15 +94,15 @@ export function makeTerrain() {
   for (let j = 0; j < W - 1; j++) for (let i = 0; i < W - 1; i++) { const a = j * W + i; idx.push(a, a + W, a + 1, a + 1, a + W, a + W + 1); }
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
   const inst = new THREE.InstancedBufferAttribute(new Float32Array(900 * 3), 3).setUsage(THREE.DynamicDrawUsage); g.setAttribute('aP', inst);
-  const mat = new THREE.ShaderMaterial({uniforms: U, vertexShader: COMMON + `attribute vec3 aP;uniform sampler2D tHeight;varying vec3 vW;invariant gl_Position;
-   void main(){vec2 q=position.xz;vec2 b=aP.xy+q/32.*aP.z;float h=texture2D(tHeight,b/WORLD+.5).r;
+  const mat = new THREE.ShaderMaterial({uniforms: U, vertexShader: COMMON + `attribute vec3 aP;varying vec3 vW;invariant gl_Position;
+   void main(){vec2 q=position.xz;vec2 b=aP.xy+q/32.*aP.z;float h=hgt(b/WORLD+.5);
     float R=aP.z*2.6,d=distance(vec3(b.x,h,b.y),uCam),k=sat((d-R*.72)/(R*.28));
-    q-=fract(q*.5)*2.*k;b=aP.xy+q/32.*aP.z;h=texture2D(tHeight,b/WORLD+.5).r;
+    q-=fract(q*.5)*2.*k;b=aP.xy+q/32.*aP.z;h=hgt(b/WORLD+.5);
     vW=vec3(b.x,h-position.y*aP.z*.05,b.y);gl_Position=projectionMatrix*viewMatrix*vec4(vW,1.);}`,
     fragmentShader: COMMON + SURF + `varying vec3 vW;
    vec4 tri(vec3 p,vec3 n,float s){vec3 b=pow(abs(n),vec3(4.));b/=b.x+b.y+b.z;return texture2D(tNoise,p.zy/s)*b.x+texture2D(tNoise,p.xz/s)*b.y+texture2D(tNoise,p.xy/s)*b.z;}
    void main(){
-    vec2 uv=vW.xz/WORLD+.5;vec4 hm=texture2D(tHeight,uv),sf=texture2D(tSurf,uv);vec2 nn=sf.rg*2.-1.;vec3 n=normalize(vec3(nn.x,sqrt(max(.02,1.-dot(nn,nn))),nn.y));
+    vec2 uv=vW.xz/WORLD+.5;vec4 hm=hgt4(uv),sf=texture2D(tSurf,uv);vec2 nn=sf.rg*2.-1.;vec3 n=normalize(vec3(nn.x,sqrt(max(.02,1.-dot(nn,nn))),nn.y));
     float dist=distance(vW,uCam);
     vec4 a=tri(vW,n,610.),b=tri(vW,n,97.),c=tri(vW,n,17.);
     float bump=(a.g*22.+b.g*7.+c.a*1.1)*mix(1.,.35,sat(n.y*n.y*1.4-.4));
@@ -150,10 +155,10 @@ export function makeTrees(count = 190) {
   const p = [], ix = [], tier = (y0, y1, r, k) => { const b = p.length / 3; for (let i = 0; i < k; i++) { const a = i / k * 6.283 + y0; p.push(Math.cos(a) * r, y0, Math.sin(a) * r); } p.push(0, y1, 0); for (let i = 0; i < k; i++) ix.push(b + (i + 1) % k, b + i, b + k); };
   tier(0.08, 0.62, 0.23, 6); tier(0.36, 1, 0.16, 6);
   const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(ix); g.instanceCount = count * count;
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: U, side: THREE.DoubleSide, vertexShader: COMMON + `uniform sampler2D tHeight;uniform float uTC;varying vec3 vW,vN;varying float vY,vR;
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: U, side: THREE.DoubleSide, vertexShader: COMMON + `uniform float uTC;varying vec3 vW,vN;varying float vY,vR;
    void main(){float C=uTC,S=13.;float id=float(gl_InstanceID);vec2 c=vec2(mod(id,C),floor(id/C));vec2 base=floor(uCam.xz/S);vec2 cell=base+mod(c-base,C)-C*.5;
-    vec2 rn=vec2(hash12(cell),hash12(cell+71.));vec2 w=(cell+rn)*S;vec2 uv=w/WORLD+.5;vec4 hm=texture2D(tHeight,uv);float e=1.5/2048.;
-    float gx=texture2D(tHeight,uv+vec2(e,0)).r-hm.r,gz=texture2D(tHeight,uv+vec2(0,e)).r-hm.r;float ny=1./sqrt(1.+(gx*gx+gz*gz)/441.);
+    vec2 rn=vec2(hash12(cell),hash12(cell+71.));vec2 w=(cell+rn)*S;vec2 uv=w/WORLD+.5;vec4 hm=hgt4(uv);float e=1.5/2048.;
+    float gx=hgt(uv+vec2(e,0))-hm.r,gz=hgt(uv+vec2(0,e))-hm.r;float ny=1./sqrt(1.+(gx*gx+gz*gz)/441.);
     float ar=texture2D(tNoise,w/610.).r,ab=texture2D(tNoise,w/610.).b,br=texture2D(tNoise,w/97.).r;
     float fo=smoothstep(.44,.56,ab*.5+br*.22+hm.b*.4)*smoothstep(760.,520.,hm.r+ar*160.)*smoothstep(9.,24.,hm.r)*smoothstep(.72,.84,ny);
     fo*=step(980.,length(w-vec2(${FORT.x}.,${FORT.y}.)))*(1.-step(.35,hm.g));
@@ -173,10 +178,10 @@ export function makeOcean() {
    void main(){vec3 w=position;w.xz+=uCam.xz;float r=length(position.xz),f=exp(-r/900.);float amp=mix(1.,2.6,uStorm)*f;float c=0.;
     for(int i=0;i<5;i++){float a=float(i)*1.27+.5,L=mix(150.,31.,float(i)/4.);vec2 d=vec2(cos(a),sin(a));float k=6.283/L,ph=k*dot(d,position.xz+uCam.xz)-sqrt(9.8*k)*uTime,A=L*.0075*amp;w.y+=A*sin(ph);w.xz+=d*A*cos(ph)*.8;c+=sin(ph)*.2;}
     vC=c*f;vW=w;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}`,
-   fragmentShader: COMMON + `uniform sampler2D tHeight,tSurf;varying vec3 vW;varying float vC;
+   fragmentShader: COMMON + `uniform sampler2D tSurf;varying vec3 vW;varying float vC;
    vec2 grad(vec2 p,float s,vec2 v){vec2 u=(p+v*uTime)/s;float e=1.6/1024.;float a=texture2D(tNoise,u).a;return vec2(texture2D(tNoise,u+vec2(e,0)).a-a,texture2D(tNoise,u+vec2(0,e)).a-a)/e;}
    void main(){vec3 V=uCam-vW;float d=length(V);V/=d;vec2 uv=vW.xz/WORLD+.5;float inb=step(max(abs(uv.x-.5),abs(uv.y-.5)),.499);
-    float hB=mix(-120.,texture2D(tHeight,uv).r,inb);vec4 sf=mix(vec4(.5,.5,1.,1.),texture2D(tSurf,uv),inb);
+    float hB=mix(-120.,hgt(uv),inb);vec4 sf=mix(vec4(.5,.5,1.,1.),texture2D(tSurf,uv),inb);
     float rough=mix(1.,1.7,uStorm);
     vec2 g=grad(vW.xz,1900.,vec2(9.,4.))*.0042*1.+grad(vW.xz,620.,vec2(-5.,6.))*.0034+grad(vW.xz,190.,vec2(3.,-4.))*.0032*exp(-d/5000.)+grad(vW.xz,53.,vec2(1.5,2.))*.0024*exp(-d/900.);
     vec3 n=normalize(vec3(-g.x*rough,1.,-g.y*rough));float far=sat(d/9000.);n=normalize(mix(n,vec3(0,1,0),far*.55));
