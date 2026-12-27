@@ -2,6 +2,10 @@
 
 ![Dogfight over the strait](captures/kill.png)
 
+**play it:** https://meridian-stormfront.onrender.com (desktop, mouse and keyboard)
+
+**want the prompt and workflow?** star the repo first, then grab it from [WORKFLOW.md](WORKFLOW.md).
+
 Third-person jet combat in Three.js. To run it:
 
     npm install
