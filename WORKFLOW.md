@@ -65,6 +65,8 @@ Game Juice: custom flight model and ballistics, homing missiles, flares, smoke t
 6. **test with real mouse and keyboard input,** from the title screen to pause, retry and victory.
 7. **isolate strange visuals one part at a time.** white blocks around the flares turned out to be a single shader value being blended when it shouldn't be.
 
+the short engine-start intro came later and is the one part not made in code: an AI video of an invented pilot, made from a character sheet. if you add one, take "No AI image/video generators" out of the prompt.
+
 ## two lines worth adding to your prompt
 
 these weren't in the original prompt, but they made the biggest difference:
