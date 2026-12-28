@@ -1,10 +1,14 @@
 # MERIDIAN: Stormfront
 
+![The Kestrel pilot about to start the engine](public/officer.jpg)
+
 ![Dogfight over the strait](captures/kill.png)
+
+**watch it:** [15-second demo with sound](captures/gameplay.mp4)
 
 **play it:** https://meridian-stormfront.onrender.com (computer, phone or tablet)
 
-**want the prompt and workflow?** star the repo first, then grab it from [WORKFLOW.md](WORKFLOW.md).
+**want the prompt and workflow?** star the repo first, then claim it here: https://stormfront-prompt.onrender.com
 
 Third-person jet combat in Three.js. To run it:
 
